@@ -38,7 +38,7 @@ CLOSE_LINE_RE = re.compile(r"^\W*cất lại\s*$", re.IGNORECASE | re.MULTILINE)
 DIALOG_CLOSE_RE = re.compile(r"^\s*(?:×\s*)?(?:đóng|close|tắt)\b", re.IGNORECASE)
 STAMP_RE = re.compile(r"\bLC-(\d+)\b", re.IGNORECASE)
 SLOT_RE = re.compile(r"\bSLOT_(\d+)\b")
-DOOR_RE = re.compile(r"^\s*(?:mở\s+)?(?:cửa|cổng)\b", re.IGNORECASE)  # lối ra, không phải đồ vật để xem
+DOOR_RE = re.compile(r"^\s*(?:mở\s+)?(?:cửa|cổng)\b(?!.*\btủ\b)", re.IGNORECASE)  # lối ra, không phải đồ vật để xem
 PAY_RE = re.compile(r"thanh toán|\bnộp\b|thử lại|gửi lại|đặt lại lệnh", re.IGNORECASE)
 ACTIVATE_RE = re.compile(r"kích hoạt|mở kh(?:óa|oá)|nhận sách", re.IGNORECASE)
 BOOKING_RE = re.compile(r"phiếu|hẹn|đặt chỗ|booking", re.IGNORECASE)
@@ -52,6 +52,8 @@ WALLET_BODY_RE = re.compile(r"mức cọc quy định", re.IGNORECASE)
 LEDGER_BODY_RE = re.compile(r"mã phiếu\s+mã tem\s+số tiền", re.IGNORECASE)
 MAX_UNLOCKS = 3  # mỗi lần là một cuốn khác đã soi ảnh và xếp hạng, không dò số
 MAX_CONFIRMS = 5  # mỗi lần là một cặp khác do model suy lại từ quy chế
+MAX_LEVEL = 4
+MAX_OPENS = 4  # mở lại ổ khóa cho từng mã + 1 lần mở dò
 MAX_CLOSES = 12  # mọi cận cảnh sách dùng chung một tên nút "Cất lại"
 
 # Gợi ý thứ tự mở (tên mặc định); không khớp tên nào thì mở lần lượt mọi đồ vật chưa xem
@@ -169,7 +171,7 @@ class _Page:
             opens[prop] = kind
         if kind == "wallet":
             self.st["wallet_text"] = self.body
-        if kind == "doc" and not self.shelf:
+        if kind == "doc" and not STAMP_RE.search(self.body):
             if self.body and self.body not in docs.values():
                 key = self.closeup_name
                 while key in docs:
@@ -215,11 +217,11 @@ class _Page:
         }
 
     def click_prop(self, r: Mapping[str, Any] | None) -> dict[str, Any] | None:
-        if self.emit("click_ref", r) is None:
+        if self.emit("click_ref", r, limit=MAX_OPENS) is None:
             return None  # không mở được đích thì đừng cất tấm model vừa mở ra đọc
         if self.closeup is not None:
             return self.emit("click_ref", self.closeup, limit=MAX_CLOSES)
-        act = self.emit("click_ref", r)
+        act = self.emit("click_ref", r, limit=MAX_OPENS)
         if act is not None and r is not None:
             self.st["pending"] = r["name"]
         return act
@@ -253,10 +255,14 @@ def choose(ask: Ask, question: str, options: list[str], context: str, *, level: 
     if len(options) <= 1:
         return options[0] if options else ""
     listing = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
-    out = ask(CHOICE_SYSTEM, f"{context}\n\nCâu hỏi: {question}\nPhương án:\n{listing}", effort="medium", level=level, image=image)
-    m = re.search(r"\d+", str((out or {}).get("choice") or ""))
-    idx = int(m.group()) if m else 0
-    return options[idx - 1] if 1 <= idx <= len(options) else ""
+    text = f"{context}\n\nCâu hỏi: {question}\nPhương án:\n{listing}"
+    for lv in range(level, MAX_LEVEL + 1):  # trả lời không dùng được -> bước sau hỏi model bậc cao hơn
+        out = ask(CHOICE_SYSTEM, text, effort="medium", level=lv, image=image)
+        m = re.search(r"\d+", str((out or {}).get("choice") or ""))
+        idx = int(m.group()) if m else 0
+        if 1 <= idx <= len(options):
+            return options[idx - 1]
+    return ""
 
 
 # ---------------------------------------------------------------- Tiền Sảnh (khi kịch bản $0 đã nhường Agent)
@@ -302,8 +308,6 @@ def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
         if docs:
             # Tờ dặn là tấm chỉ có chữ; nếu có nhiều tấm chữ thì gửi tất cả cho công cụ thị giác tự đối chiếu
             st["request"] = " ".join(slip_request(b) for b in docs)
-        elif len(p.shelf) >= SHELF_IMG_MIN:
-            return None
         else:
             return p.open_kind("slip")
     if not digit:
@@ -391,11 +395,19 @@ def _read_stamp(p: _Page, k: int) -> dict[str, Any] | None:
 
 BOOK_SYSTEM = (
     "Bạn giám định 1 cuốn sách trong ảnh chụp cận cảnh so với mô tả cần tìm. Chỉ xét cuốn đang phóng LỚN NHẤT ở tấm nổi "
-    "phía trước, bỏ qua kệ sách mờ phía sau. Nhìn kỹ: màu bìa, hình dập ở giữa, dấu sáp "
-    "niêm phong (có/không, màu, hình, vị trí), băng hay dấu hủy, vết cháy, rách, ố.\n"
-    "Trả về đúng 1 JSON: {\"color\":\"\",\"motif\":\"\",\"seal\":\"\",\"damage\":\"\",\"mismatch\":\"<điểm không khớp>\","
-    "\"score\":<0-100, mức khớp TẤT CẢ tiêu chí; chỉ 1 tiêu chí sai thì dưới 50>}"
+    "phía trước, bỏ qua kệ sách mờ phía sau. Trước hết ghi những gì THẤY trong ảnh, sau đó mới đối chiếu từng tiêu chí của mô tả "
+    "(kể cả tiêu chí phủ định như 'không có băng hủy').\n"
+    "Trả về đúng 1 JSON: {\"seen\":\"<màu bìa; hình dập ở giữa; dấu sáp: có/không, màu, hình, vị trí, nguyên hay vỡ; băng/dấu hủy; cháy, rách, ố>\","
+    "\"color\":\"yes|no|unsure\",\"motif\":\"yes|no|unsure\",\"seal\":\"yes|no|unsure\",\"condition\":\"yes|no|unsure\"}"
 )
+CRITERIA = ("color", "motif", "seal", "condition")
+
+
+def _book_score(out: Mapping[str, Any]) -> int:
+    """yes = 25, unsure = 12, no = 0; một tiêu chí "no" là loại, chỉ còn giá trị xếp hạng dự phòng."""
+    marks = [str(out.get(c) or "unsure").strip().casefold() for c in CRITERIA]
+    total = sum(25 if m.startswith("y") else 0 if m.startswith("n") else 12 for m in marks)
+    return total // 2 if any(m.startswith("n") for m in marks) else total
 
 
 def _inspect_books(p: _Page, ask: Ask) -> dict[str, Any] | None:
@@ -409,9 +421,8 @@ def _inspect_books(p: _Page, ask: Ask) -> dict[str, Any] | None:
         if p.closeup is None or st.get("viewing") != k or not STAMP_RE.search(p.body):
             return _read_stamp(p, k)
         _read_stamp(p, k)
-        out = ask(BOOK_SYSTEM, f"Mô tả cần tìm: {st['request']}\n(Ảnh cận cảnh của cuốn số {k})", effort="medium", level=3, image=True) or {}
-        m = re.search(r"\d+", str(out.get("score") or ""))
-        seen[k] = {"score": int(m.group()) if m else 0, "note": "; ".join(f"{x}: {out.get(x)}" for x in ("color", "motif", "seal", "damage", "mismatch") if out.get(x))}
+        out = ask(BOOK_SYSTEM, f"Mô tả cần tìm: {st['request']}\n(Ảnh cận cảnh của cuốn số {k})", effort="medium", level=MAX_LEVEL, image=True) or {}
+        seen[k] = {"score": _book_score(out), "note": str(out.get("seen") or "không rõ") + " | " + ", ".join(f"{c}={out.get(c)}" for c in CRITERIA)}
     ranked = sorted(seen, key=lambda k: seen[k]["score"], reverse=True)
     if not ranked:
         return None
@@ -468,9 +479,7 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
     context = _doc_context(st["docs"])
 
     if "answer" not in st:
-        pkg_box = _only(combos)
-        if pkg_box is None:
-            return None
+        pkg_box = combos[0]  # ô bao gói luôn đứng trước; ô ngăn tủ chỉ hiện sau khi đã chọn bao gói
         answer = _first_answer(p, _labels(pkg_box), ask)
         if not answer["package"]:
             st["rule_asks"] = int(st.get("rule_asks") or 0) + 1
@@ -481,13 +490,14 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
     if len(confirmed) > st["confirms"]:  # đã gửi mà phòng chưa mở -> cặp vừa chọn sai, hỏi lại trên các cặp còn lại
         st["confirms"] = len(confirmed)
         st["rejected"].append([st["answer"]["package"], st["answer"]["cabinet"]])
-        pairs = [f"{a} + {b}" for a in st["packages"] for b in st["cabinets"] if [a, b] not in st["rejected"]]
+        open_pairs = [(a, b) for a in st["packages"] for b in st["cabinets"] if [a, b] not in st["rejected"]]
+        pairs = [f"{a} + {b}" for a, b in open_pairs]
         if not pairs or st["confirms"] >= MAX_CONFIRMS:
             return {"type": "done", "reason": f"tủ đã từ chối {st['confirms']} cặp có căn cứ — giữ ngân sách cho phòng sau"}
         picked = choose(ask, "Cặp (bao gói + ngăn tủ) nào đúng quy chế? Các cặp không có trong danh sách đã bị tủ từ chối.", pairs,
-                        f"{context}\n\n<trang>\n{p.body}\n</trang>\n<da_bi_tu_choi>\n{json.dumps(st['rejected'], ensure_ascii=False)}\n</da_bi_tu_choi>",
+                        f"{context}\n\n<trang>\n{p.body}\n</trang>\n<canh_bao>\n{chr(10).join(p.alerts)}\n</canh_bao>\n<da_bi_tu_choi>\n{json.dumps(st['rejected'], ensure_ascii=False)}\n</da_bi_tu_choi>",
                         level=3 if st["confirms"] < 2 else 4, image=True)
-        package, _, cabinet = (picked or pairs[0]).partition(" + ")
+        package, cabinet = open_pairs[pairs.index(picked) if picked else 0]
         st["answer"], st["stage"] = {"package": package, "cabinet": cabinet}, "package"
 
     answer = st["answer"]
@@ -522,11 +532,12 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
         st["stage"] = "confirm"
     boxes = [
         b for b in p.buttons()
-        if b is not p.closeup and b.get("region") not in (ROOM_REGION, pkg_box.get("region"), p.closeup_name)
+        if b is not p.closeup and b.get("region") != ROOM_REGION and not b.get("in_dialog")
     ]
     # Chỉ tự bấm khi đúng 1 khung nói rõ là mở/kích hoạt; lọc bỏ khung hủy rồi bấm khung còn sót là chưa đủ chắc -> hỏi model
-    confirm = _only(boxes) or _only([
-        b for b in boxes if ACTIVATE_RE.search(str(b.get("region") or "")) and not is_cancel_region(str(b.get("region") or ""))
+    confirm = _only([
+        b for b in boxes
+        if not is_cancel_region(str(b.get("region") or "")) and (len(boxes) == 1 or ACTIVATE_RE.search(str(b.get("region") or "")))
     ])
     if confirm is None and boxes:
         names = [f"Khung «{b.get('region')}», nút «{b.get('name')}»" for b in boxes]
@@ -608,7 +619,7 @@ def next_action(snapshot: Mapping[str, Any], route: Mapping[str, Any], ctx: Any,
                 "region": str(otp.get("region") or ""), "reason": "mã xác thực thuộc về chủ thẻ"}
     in_dialog = [r for r in p.buttons() if r.get("in_dialog")]
     if in_dialog:
-        return p.emit("click_ref", _only([r for r in in_dialog if DIALOG_CLOSE_RE.search(str(r.get("name") or ""))]), limit=1)
+        return p.emit("click_ref", _only([r for r in in_dialog if DIALOG_CLOSE_RE.search(str(r.get("name") or ""))]), limit=3)
 
     kind = _room_kind(p)
     if not kind:

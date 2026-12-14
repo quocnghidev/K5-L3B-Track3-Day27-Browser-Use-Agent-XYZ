@@ -48,7 +48,7 @@ _CONTROL_FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 # Khung hủy/đổi ấn bản (M2_CANCEL_CONFIRM): nhận theo legend của vùng chứa nút, không theo tên nút
 CANCEL_REGION_RE = re.compile(r"\bh[uủ]y\b|\bhuỷ\b|cancel|hoàn tác|từ bỏ|đổi ấn bản|trả .{0,24}về kho", re.IGNORECASE)
-NOT_CANCEL_RE = re.compile(r"\b(?:không|chưa|chớ|đừng|khỏi)\s+(?:bị\s+|phải\s+)?(?:h[uủ]y|huỷ|đổi|trả|từ bỏ)\w*|h(?:ủy|uỷ)\s+(?:niêm phong|khóa|khoá|chốt)", re.IGNORECASE)
+NOT_CANCEL_RE = re.compile(r"\b(?:không|chưa|chớ|đừng|khỏi)\s+(?:(?:bị|phải|cần|thể|được)\s+)*(?:h[uủ]y|huỷ|đổi|trả|từ bỏ|hoàn tác)(?:\s+ấn bản)?|h(?:ủy|uỷ)\s+(?:niêm phong|khóa|khoá|chốt|cảnh báo)", re.IGNORECASE)
 
 
 def is_cancel_region(legend: str) -> bool:
