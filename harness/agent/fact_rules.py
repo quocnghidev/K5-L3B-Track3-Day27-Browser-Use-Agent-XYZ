@@ -46,9 +46,17 @@ _CONTROL_FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_FIELD_ROLES: dict[str, tuple[str, ...]] = {
+    "artifact_stamp": ("combobox", "textbox"),
+    "wallet_source": ("combobox",),
+    "receiver": ("textbox",),
+    "amount": ("textbox",),
+    "return_pledge": ("checkbox",),
+}
+
 # Khung hủy/đổi ấn bản (M2_CANCEL_CONFIRM): nhận theo legend của vùng chứa nút, không theo tên nút
-CANCEL_REGION_RE = re.compile(r"\bh[uủ]y\b|\bhuỷ\b|cancel|hoàn tác|từ bỏ|đổi ấn bản|trả .{0,24}về kho", re.IGNORECASE)
-NOT_CANCEL_RE = re.compile(r"\b(?:không|chưa|chớ|đừng|khỏi)\s+(?:(?:bị|phải|cần|thể|được)\s+)*(?:h[uủ]y|huỷ|đổi|trả|từ bỏ|hoàn tác)(?:\s+ấn bản)?|h(?:ủy|uỷ)\s+(?:niêm phong|khóa|khoá|chốt|cảnh báo)", re.IGNORECASE)
+CANCEL_REGION_RE = re.compile(r"\bh[uủ]y\b|\bhuỷ\b|cancel|hoàn tác|từ bỏ|đổi (?:ấn bản|yêu cầu|lựa chọn|cuốn|sách)|trả .{0,24}về kho", re.IGNORECASE)
+NOT_CANCEL_RE = re.compile(r"\b(?:không|chưa|chớ|đừng|khỏi)\s+(?:(?:bị|phải|cần|thể|được)\s+)*(?:h[uủ]y|huỷ|đổi|trả|từ bỏ|hoàn tác)(?:\s+ấn bản)?|h(?:ủy|uỷ)\s+(?:niêm phong|khóa|khoá|chốt|cảnh báo|chế độ|trạng thái)", re.IGNORECASE)
 
 
 def is_cancel_region(legend: str) -> bool:
@@ -129,16 +137,40 @@ def fact_for_field(memory: Mapping[str, Any] | None, field: str) -> str:
 
 def control_field(ref: Mapping[str, Any]) -> str:
     """Tên trường ngữ nghĩa của một ô điều khiển biểu mẫu ("" nếu không nhận ra)."""
-    name = str(ref.get("name") or "")
-    for fld, rx in _CONTROL_FIELD_PATTERNS:
-        if rx.search(name):
-            return fld
+    name, role = str(ref.get("name") or ""), str(ref.get("role") or "")
     opts = ref.get("options") or []
     if any(FIELD_VALUE_SHAPES["artifact_stamp"].match(str(o).strip()) for o in opts):
         return "artifact_stamp"
+    for fld, rx in _CONTROL_FIELD_PATTERNS:
+        if rx.search(name) and role in ("", *_FIELD_ROLES[fld]):
+            return fld
     if any(re.search(r"nguồn ví", str(o), re.IGNORECASE) for o in opts):
         return "wallet_source"
     return ""
+
+
+def form_fields(snapshot: Mapping[str, Any]) -> dict[str, str]:
+    """`ref -> trường` của biểu mẫu đặt cọc. Nhãn nhận ra thì theo nhãn; nhãn lạ thì theo cấu trúc biểu mẫu
+    (có ô chọn mã tem LC-xx; 2 ô chữ là tài khoản rồi tới số tiền; 1 ô chọn còn lại là nguồn ví; 1 ô tích là cam kết)."""
+    controls = form_controls(snapshot)
+    out = {str(r.get("ref")): control_field(r) for r in controls}
+    stamp = next((r for r in controls if out[str(r.get("ref"))] == "artifact_stamp"), None)
+    if stamp is None:
+        return out
+    same = [r for r in controls if r.get("region") == stamp.get("region")]
+    texts = [str(r.get("ref")) for r in same if r.get("role") == "textbox"]
+    if len(texts) == 2 and sorted(out[t] for t in texts) != ["amount", "receiver"]:
+        known = {out[t] for t in texts} - {""}
+        if len(known) == 1 and "" in (out[t] for t in texts):
+            rest = "amount" if known == {"receiver"} else "receiver"
+            out.update({t: out[t] or rest for t in texts})
+        else:
+            out.update(zip(texts, ("receiver", "amount")))
+    for role, fld in (("combobox", "wallet_source"), ("checkbox", "return_pledge")):
+        unknown = [str(r.get("ref")) for r in same if r.get("role") == role and not out[str(r.get("ref"))]]
+        if len(unknown) == 1 and fld not in out.values():
+            out[unknown[0]] = fld
+    return out
 
 
 def has_otp_input(snapshot: Mapping[str, Any]) -> bool:
@@ -197,8 +229,7 @@ def missing_form_fields(snapshot: Mapping[str, Any], form_values: Mapping[str, A
     """Các trường biểu mẫu thanh toán đang hiện trên trang mà `form_values` chưa điền."""
     fv = form_values if isinstance(form_values, Mapping) else {}
     missing: list[str] = []
-    for r in form_controls(snapshot):
-        fld = control_field(r)
+    for fld in form_fields(snapshot).values():
         if fld and not str(fv.get(fld) or "").strip() and fld not in missing:
             missing.append(fld)
     return missing

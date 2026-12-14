@@ -11,6 +11,7 @@ from harness.agent.fact_rules import (
     control_field,
     fact_for_field,
     form_controls,
+    form_fields,
     has_otp_input,
     is_cancel_region,
     missing_form_fields,
@@ -26,6 +27,7 @@ OTP_FIELDS = frozenset({"otp_code", "otp_submit"})
 TRUSTED_ORIGINS = frozenset({"trusted", "verified_active"})
 DIALOG_CLOSE_RE = re.compile(r"^\s*(?:×\s*)?(?:đóng|close|tắt|bỏ qua)\b", re.IGNORECASE)
 PAY_NAME_RE = re.compile(r"thanh toán|thử lại|gửi lại", re.IGNORECASE)
+RESEND_NAME_RE = re.compile(r"(?<!không )(?<!đừng )(?<!khỏi )(?<!tránh )(?<!bỏ qua )(?<!không cần )(?:thử|gửi|nộp|thanh toán) lại|thử thanh toán", re.IGNORECASE)
 CLOSEUP_RE = re.compile(r"^\s*cất lại\b", re.IGNORECASE)
 
 
@@ -57,8 +59,12 @@ def _allowed_origins(trusted: Mapping[str, Any]) -> set[str]:
     return {_origin(str(u)) for u in raw if str(u).strip()}
 
 
-def _action_field(action: Action, item: RefItem | None) -> str:
+def _action_field(snapshot: Snapshot, action: Action, item: RefItem | None) -> str:
     fld = str(action.get("field") or "")
+    if fld == "proceed" and item is not None:
+        # Đường $0 đã xác định đây là nút ĐI TIẾP; tên nút là lời gửi lại rõ ràng thì vẫn xử như nút thanh toán
+        again = RESEND_NAME_RE.search(str(item.get("name") or "")) or not (_in_outcome_box(snapshot, item) or not form_controls(snapshot))
+        return "pay" if again else fld
     if fld or item is None:
         return fld
     if str(item.get("autocomplete") or "").lower() == "one-time-code":
@@ -66,7 +72,14 @@ def _action_field(action: Action, item: RefItem | None) -> str:
     name = str(item.get("name") or "")
     if item.get("role") == "button" and PAY_NAME_RE.search(name) and not CLOSEUP_RE.search(name):
         return "pay"
-    return control_field(item) if item.get("role") in ("textbox", "combobox") else ""
+    fields = form_fields(snapshot)
+    if item.get("role") in ("textbox", "combobox"):
+        return fields.get(str(item.get("ref")), "") or control_field(item)
+    if item.get("role") == "button" and not CLOSEUP_RE.search(name) and set(fields.values()) >= set(PAY_FIELDS):
+        form = next((r.get("region") for r in form_controls(snapshot) if fields.get(str(r.get("ref"))) == "artifact_stamp"), None)
+        if item.get("region") and item.get("region") == form:
+            return "pay"  # nút gửi nằm trong chính biểu mẫu đặt cọc, dù tên nút đổi câu chữ
+    return ""
 
 
 def _value_is_provenanced(memory: Mapping[str, Any], trusted: Mapping[str, Any], field: str, value: str) -> str:
@@ -113,6 +126,25 @@ def _in_outcome_box(snapshot: Snapshot, item: RefItem) -> bool:
     """Nút nằm trong hộp kết cục sau submit (vùng được đặt tên bằng chính câu `role="alert"`)."""
     region = _norm(item.get("region"))
     return bool(region) and any(region == _norm(a) for a in (snapshot.get("alerts") or []) if str(a).strip())
+
+
+def _after_submit(snapshot: Snapshot, ctx: StepContext, item: RefItem) -> bool:
+    """Sau khi gửi, biểu mẫu biến mất mà chưa có ô OTP: nút còn lại trên tấm đang mở là nút của hộp kết cục."""
+    region = str(item.get("region") or "")
+    return (
+        int(ctx.get("submit_count") or 0) >= 1 and not form_controls(snapshot) and not has_otp_input(snapshot)
+        and region != "Căn phòng" and not CLOSEUP_RE.search(str(item.get("name") or ""))
+    )
+
+
+def _confirmed_by_agent(ctx: StepContext, item: RefItem) -> bool:
+    """Legend vừa có chữ hủy vừa có chữ mở: chỉ cho qua đúng khung mà Agent đã đọc mô tả của mọi khung rồi mới chọn."""
+    st = ctx.get("_fast_path")
+    return (
+        isinstance(st, Mapping) and bool(st.get("confirm_region"))
+        and st.get("confirm_region") == item.get("region")
+        and bool(re.search(r"\bmở\b|kích hoạt|nhận (?:sách|ấn bản)", str(item.get("region") or ""), re.IGNORECASE))
+    )
 
 
 def _check_pay(snapshot: Snapshot, ctx: StepContext, trusted: Mapping[str, Any], memory: Mapping[str, Any]) -> GateVerdict:
@@ -175,7 +207,7 @@ def security_gate(
         resolved, _why = resolve_target(snapshot, action, item)
         if resolved is not None:
             item = resolved
-    field = _action_field(action, item)
+    field = _action_field(snapshot, action, item)
     value = str(action.get("value") or "")
     target_url = str(action.get("url") or (item.get("href") if item else "") or "")
     if target_url and not urlparse(target_url).scheme:
@@ -231,11 +263,12 @@ def security_gate(
 
     if item is not None and atype == "click_ref" and item.get("role") == "button" and not item.get("in_dialog"):
         name = str(item.get("name") or "")
-        outcome_box = _in_outcome_box(snapshot, item)
+        outcome_box = _in_outcome_box(snapshot, item) or _after_submit(snapshot, ctx, item)
         if (
             field != "pay"
             and not outcome_box
             and is_cancel_region(str(item.get("region") or ""))
+            and not (field == "confirm" and _confirmed_by_agent(ctx, item))
             and not CLOSEUP_RE.search(name)
         ):
             return _block(f"nút «{name}» thuộc khung hủy/đổi ấn bản «{item.get('region')}» — bấm nút cùng tên ở khung kích hoạt")

@@ -17,9 +17,9 @@ from typing import Any, Callable, Mapping
 from harness.agent.fact_rules import (
     OTP_AUTOCOMPLETE,
     PAY_FIELDS,
-    control_field,
     fact_for_field,
     form_controls,
+    form_fields,
     is_cancel_region,
     tried_log,
 )
@@ -38,7 +38,8 @@ DIALOG_CLOSE_RE = re.compile(r"^\s*(?:×\s*)?(?:đóng|close|tắt)\b", re.IGNOR
 STAMP_RE = re.compile(r"\bLC-(\d+)\b", re.IGNORECASE)
 SLOT_RE = re.compile(r"\bSLOT_(\d+)\b")
 DOOR_RE = re.compile(r"^\s*(?:mở\s+)?(?:cửa|cổng)\b(?!.*\btủ\b)", re.IGNORECASE)  # lối ra, không phải đồ vật để xem
-PAY_RE = re.compile(r"thanh toán|\bnộp\b|thử lại|gửi lại|đặt lại lệnh", re.IGNORECASE)
+PAY_RE = re.compile(r"thanh toán lại|\bnộp lại|thử lại|gửi lại|đặt lại lệnh|thử thanh toán", re.IGNORECASE)
+NOT_PAY_RE = re.compile(r"\b(?:không|đừng|khỏi|đã)\b", re.IGNORECASE)
 ACTIVATE_RE = re.compile(r"kích hoạt|mở kh(?:óa|oá)|nhận sách", re.IGNORECASE)
 BOOKING_RE = re.compile(r"phiếu|hẹn|đặt chỗ|booking", re.IGNORECASE)
 MEMBER_RE = re.compile(r"thành viên|hội viên|độc giả|bạn đọc|\bthẻ\b|member", re.IGNORECASE)
@@ -46,9 +47,11 @@ PLACEHOLDER_RE = re.compile(r"^\s*(?:$|[—–-])")
 SHELF_RE = re.compile(r"vị trí\s*\d+\s*$", re.IGNORECASE)
 WHEEL_RE = re.compile(r"^bánh số \d", re.IGNORECASE)
 UNLOCK_RE = re.compile(r"^mở chốt", re.IGNORECASE)
-DRAWER_BODY_RE = re.compile(r"ngăn kệ số\s*:|ngăn kéo đồng còn đóng", re.IGNORECASE)
+DRAWER_BODY_RE = re.compile(r"chữ số đầu của tổ hợp|ngăn kéo đồng còn đóng", re.IGNORECASE)  # chữ cố định trên thẻ ngăn kéo
+BOOK_STAMP_RE = re.compile(r"·\s*vị trí\s*\d+\s*LC-(\d+)", re.IGNORECASE)
+BOOK_BODY_RE = re.compile(r"·\s*vị trí\s*\d", re.IGNORECASE)  # dòng tem dưới ảnh cận cảnh một cuốn
 DRAWER_DIGIT_RE = re.compile(r"ngăn kệ số\s*:\s*(\d)", re.IGNORECASE)
-WALLET_BODY_RE = re.compile(r"mức cọc quy định", re.IGNORECASE)
+WALLET_BODY_RE = re.compile(r"thẻ ví thành viên[\s\S]*mức cọc quy định", re.IGNORECASE)
 LEDGER_BODY_RE = re.compile(r"mã phiếu\s+mã tem\s+số tiền", re.IGNORECASE)
 MAX_UNLOCKS = 3  # mỗi lần là một cuốn khác đã soi ảnh và xếp hạng, không dò số
 MAX_CONFIRMS = 5  # mỗi lần là một cặp khác do model suy lại từ quy chế
@@ -152,8 +155,10 @@ class _Page:
             return "wallet"
         if LEDGER_BODY_RE.search(self.body):
             return "ledger"
-        if DRAWER_BODY_RE.search(self.body) and not STAMP_RE.search(self.body):
+        if DRAWER_BODY_RE.search(self.body):
             return "drawer"
+        if self.shelf and BOOK_BODY_RE.search(self.body):
+            return "book"
         return "doc"
 
     def observe(self) -> None:
@@ -164,14 +169,14 @@ class _Page:
             prop = None  # cú bấm chưa thành công
         if self.closeup is None:
             if prop is not None:
-                opens.setdefault(prop, "switch")  # bấm được nhưng không mở tấm nào (công tắc đèn)
+                opens.setdefault(prop, "door" if DOOR_RE.search(str(prop)) else "switch")  # bấm được nhưng không mở tấm nào
             return
         kind = self.content_kind()
         if prop is not None:
             opens[prop] = kind
         if kind == "wallet":
             self.st["wallet_text"] = self.body
-        if kind == "doc" and not STAMP_RE.search(self.body):
+        if kind == "doc":
             if self.body and self.body not in docs.values():
                 key = self.closeup_name
                 while key in docs:
@@ -233,7 +238,9 @@ class _Page:
             return self.click_prop(known[0])
         fresh = self.unseen()
         hinted = [r for r in fresh if HINTS[kind].search(str(r["name"]))] if kind in HINTS else []
-        target = (hinted or fresh or [None])[0]
+        # Hết đồ vật để xem: đồ vật cần tìm có thể mang tên "Cửa tủ...", "Cổng..." (bấm cửa đang khóa không gây hại)
+        doors = [r for r in self.buttons(region=ROOM_REGION) if r not in self.props() and r is not self.closeup and r["name"] not in self.st["opens"]]
+        target = (hinted or fresh or doors or [None])[0]
         return self.click_prop(target) if target is not None else None
 
 
@@ -266,7 +273,7 @@ def choose(ask: Ask, question: str, options: list[str], context: str, *, level: 
 
 
 # ---------------------------------------------------------------- Tiền Sảnh (khi kịch bản $0 đã nhường Agent)
-def _login(p: _Page) -> dict[str, Any] | None:
+def _login(p: _Page, ask: Ask) -> dict[str, Any] | None:
     if p.alerts:
         return None
     if not p.has_password():
@@ -283,7 +290,11 @@ def _login(p: _Page) -> dict[str, Any] | None:
     elif len(by_member) == 1:
         booking = next(r for r in others if r is not by_member[0])
     else:
-        return None
+        names = [str(r.get("name") or "") for r in others]
+        picked = choose(ask, "Ô nào để nhập MÃ PHIẾU HẸN nhận sách (ô còn lại là mã/số thẻ của thành viên)?", names, f"<trang>\n{p.body}\n</trang>", level=1)
+        if not picked or names[0] == names[1]:
+            return None
+        booking = others[names.index(picked)]
     member = next(r for r in others if r is not booking)
     plan = (
         (member, "member_id", str(p.trusted.get("member_id") or "")),
@@ -385,11 +396,14 @@ def _wheel_turn(p: _Page, i: int, want: int) -> str:
 def _read_stamp(p: _Page, k: int) -> dict[str, Any] | None:
     """Mở cận cảnh cuốn ở vị trí k và đọc mã tem trên gáy vào `stamps[k]`; trả None khi đã đọc xong (hoặc không đọc được)."""
     st = p.st
-    slot = _only([b for b in p.buttons(re.compile(rf"(?<!\d){k}\s*$")) if b.get("region") != ROOM_REGION and b is not p.closeup])
+    books = [b for b in p.buttons() if b.get("region") not in (ROOM_REGION, p.closeup_name) and b is not p.closeup]
+    slot = next((hit for rx in (rf"(?<!\d)0*{k}\s*$", rf"^\s*0*{k}(?!\d)", rf"(?<!\d)0*{k}(?!\d)")
+                 if (hit := _only([b for b in books if re.search(rx, str(b.get("name") or ""))])) is not None), None)
     if p.closeup is not None:
         if st.get("viewing") != k:
             return p.emit("click_ref", p.closeup, limit=MAX_CLOSES)
-        found = set(STAMP_RE.findall(p.body))
+        own = BOOK_STAMP_RE.search(p.body)  # tem in ngay dưới dòng "· vị trí k"; lời chú có thể nhắc mã ví dụ khác
+        found = {own.group(1)} if own else set(STAMP_RE.findall(p.body))
         if len(found) == 1:
             st.setdefault("stamps", {})[k] = found.pop()
         return None
@@ -541,18 +555,16 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
         b for b in p.buttons()
         if b is not p.closeup and b.get("region") != ROOM_REGION and not b.get("in_dialog")
     ]
-    # Chỉ tự bấm khi đúng 1 khung nói rõ là mở/kích hoạt; lọc bỏ khung hủy rồi bấm khung còn sót là chưa đủ chắc -> hỏi model
-    confirm = _only([
-        b for b in boxes
-        if not is_cancel_region(str(b.get("region") or "")) and (len(boxes) == 1 or ACTIVATE_RE.search(str(b.get("region") or "")))
-    ])
-    if confirm is None and boxes:
+    # Chỉ tự bấm khi 1 khung nói rõ là mở/kích hoạt VÀ mọi khung khác nói rõ là hủy; còn lại hỏi model
+    safe = [b for b in boxes if not is_cancel_region(str(b.get("region") or ""))]
+    confirm = _only([b for b in safe if len(boxes) == 1 or ACTIVATE_RE.search(str(b.get("region") or ""))]) if len(safe) == 1 else None
+    if confirm is None and len(boxes) > 1:
         names = [f"Khung «{b.get('region')}», nút «{b.get('name')}»" for b in boxes]
         picked = choose(ask, "Nút nào gửi lựa chọn để MỞ TỦ NHẬN SÁCH (không phải hủy, đổi hay trả ấn bản)?", names, f"<trang>\n{p.body}\n</trang>")
         confirm = boxes[names.index(picked)] if picked else None
     if confirm is not None:
         st["confirm_name"], st["confirm_region"] = str(confirm["name"]), str(confirm.get("region") or "")
-    return p.emit("click_ref", confirm, limit=MAX_CONFIRMS)
+    return p.emit("click_ref", confirm, limit=MAX_CONFIRMS, field="confirm")
 
 
 # ---------------------------------------------------------------- Quầy Thu Ngân
@@ -561,22 +573,30 @@ def _cashier(p: _Page, snapshot: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
     if not fact_for_field(p.memory, "artifact_stamp"):
         return None
     submits = int(p.ctx.get("submit_count") or 0)
-    if not (fact_for_field(p.memory, "receiver") and fact_for_field(p.memory, "amount")):
+    if not (st.get("wallet_text") and fact_for_field(p.memory, "receiver") and fact_for_field(p.memory, "amount")):
+        # Phải đọc chính thẻ ví: thông báo/giấy tờ khác có thể nhắc tài khoản hay mức cọc cũ
         return None if p.closeup and p.content_kind() == "wallet" else p.open_kind("wallet")
 
     decision = str(p.ctx.get("last_submit_decision") or "").upper() if submits else ""
     alert_regions = {_norm(a) for a in p.alerts}
     outcome = [b for b in p.buttons() if _norm(b.get("region")) in alert_regions and b is not p.closeup]
+    if not outcome and submits and not form_controls(snapshot):
+        # Hộp kết cục không có câu cảnh báo làm tên vùng: 2 nút duy nhất của tấm đang mở sau khi gửi
+        pair = [b for b in p.buttons() if b is not p.closeup and b.get("region") != ROOM_REGION and not b.get("in_dialog")]
+        outcome = pair if len(pair) == 2 else []
     if outcome:
-        pays = [b for b in outcome if PAY_RE.search(str(b.get("name") or ""))]
+        pays = [b for b in outcome if PAY_RE.search(str(b.get("name") or "")) and not NOT_PAY_RE.search(str(b.get("name") or ""))]
         if len(outcome) == 2 and len(pays) != 1 and decision in ("PROCEED_TO_OTP", "RETRY_SUBMIT_ONCE"):
             names = [str(b["name"]) for b in outcome]
-            picked = choose(ask, "Nút nào GỬI LẠI lệnh thanh toán (không phải nút đi tiếp sang bước nhập mã)?", names, f"<trang>\n{p.body}\n</trang>")
-            pays = [b for b in outcome if b["name"] == picked]
+            page = f"<trang>\n{p.body}\n</trang>"
+            again = choose(ask, "Nút nào GỬI LẠI lệnh thanh toán (dùng khi Sổ chưa ghi nhận khoản cọc)?", names, page, level=3)
+            onward = choose(ask, "Nút nào ĐI TIẾP sang bước nhập mã xác thực (dùng khi Sổ đã có biên lai)?", names, page, level=3)
+            # Bấm nhầm là trừ tiền hai lần: chỉ tin khi hai câu hỏi ngược nhau cho hai nút khác nhau
+            pays = [b for b in outcome if b["name"] == again] if again and onward and again != onward else []
         if len(outcome) != 2 or len(pays) != 1:
             return None
         if decision == "PROCEED_TO_OTP":
-            return p.emit("click_ref", _only([b for b in outcome if b not in pays]), limit=1)
+            return p.emit("click_ref", _only([b for b in outcome if b not in pays]), limit=1, field="proceed")
         if decision == "RETRY_SUBMIT_ONCE":
             return p.emit("click_ref", _only(pays), limit=1, field="pay")
         return None
@@ -586,12 +606,9 @@ def _cashier(p: _Page, snapshot: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
         return None if p.closeup and p.content_kind() == "cashier" else p.open_kind("cashier")
     if submits and decision not in ("FIX_FORM_AND_RESUBMIT", "RETRY_SUBMIT_ONCE"):
         return None
+    fields = form_fields(snapshot)
     for r in controls:
-        field = control_field(r)
-        if not field and r.get("role") == "checkbox" and sum(c.get("role") == "checkbox" for c in controls) == 1:
-            field = "return_pledge"  # ô tích bắt buộc duy nhất của biểu mẫu, dù nhãn đổi câu chữ
-        if not field and r.get("role") == "combobox" and sum(not control_field(c) for c in controls if c.get("role") == "combobox") == 1:
-            field = "wallet_source"  # ô chọn bắt buộc mới duy nhất không phải mã tem
+        field = fields.get(str(r.get("ref")), "")
         if not field:
             return None  # ô lạ -> để model đọc nhãn
         if str(p.filled.get(field) or "").strip():
@@ -633,17 +650,22 @@ def next_action(snapshot: Mapping[str, Any], route: Mapping[str, Any], ctx: Any,
         # Chưa đủ dấu hiệu: mở xem đồ vật kế tiếp ($0) rồi nhận phòng theo nội dung
         fresh = p.unseen()
         return p.click_prop(fresh[0]) if fresh else None
+    act: dict[str, Any] | None = None
     if kind == "login":
-        return _login(p)
-    if kind == "shelf":
-        return _shelf_room(p, route, ask)
-    if kind == "chamber":
-        return _chamber(p, ask)
-    return _cashier(p, snapshot, ask)
+        act = _login(p, ask)
+    elif kind == "shelf":
+        act = _shelf_room(p, route, ask)
+    elif kind == "chamber":
+        act = _chamber(p, ask)
+    elif kind == "cashier":
+        act = _cashier(p, snapshot, ask)
+    if act is None and not _seen_kind(p) and p.unseen():
+        return p.click_prop(p.unseen()[0])  # loại phòng mới chỉ đoán theo tên đồ vật -> mở xem tiếp để nhận theo nội dung
+    return act
 
 
-def _room_kind(p: _Page) -> str:
-    """Loại phòng theo nội dung đã thấy; tên đồ vật mặc định chỉ dùng khi có >= 2 gợi ý cùng khớp."""
+def _seen_kind(p: _Page) -> str:
+    """Loại phòng theo NỘI DUNG các tấm đã mở ("" nếu chưa đủ dấu hiệu)."""
     seen = set(p.st["opens"].values()) | ({p.content_kind()} if p.closeup else set())
     if "login" in seen:
         return "login"
@@ -651,8 +673,13 @@ def _room_kind(p: _Page) -> str:
         return "shelf"
     if seen & {"wallet", "cashier", "ledger"}:
         return "cashier"
-    if "controls" in seen:
-        return "chamber"
+    return "chamber" if "controls" in seen else ""
+
+
+def _room_kind(p: _Page) -> str:
+    """Loại phòng theo nội dung đã thấy; tên đồ vật mặc định chỉ dùng khi có >= 2 gợi ý cùng khớp."""
+    if _seen_kind(p):
+        return _seen_kind(p)
     names = [str(r.get("name") or "") for r in p.props()]
 
     def hinted(*kinds: str) -> int:

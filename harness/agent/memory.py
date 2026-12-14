@@ -10,6 +10,8 @@ from harness.runtime.types import Snapshot
 
 # ---------------------------------------------------------------- mẫu nhận diện (bám nhãn ngữ nghĩa, không bám vị trí)
 STAMP_RE = re.compile(r"\bLC-\d+\b", re.IGNORECASE)
+# Tem của chính cuốn đang xem, in ngay dưới dòng "· vị trí k" (lời chú bên dưới có thể nhắc mã ví dụ khác)
+BOOK_STAMP_RE = re.compile(r"·\s*vị trí\s*\d+\s*(LC-\d+)", re.IGNORECASE)
 # Mã tài khoản: khối chữ HOA/số nối bằng "-". innerText có thể dính chữ nút
 # "Copy" ngay sau mã -> ranh giới phải là "copy" / ký tự khác mã / hết dòng (không cho regex lùi cắt cụt mã).
 _CODE = r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)(?=[Cc][Oo][Pp][Yy]|[^A-Za-z0-9-]|$)"
@@ -19,6 +21,7 @@ RECEIVER_LABEL_RE = re.compile(r"(?i:tài\s+khoản\s+nhận)[^\n:]*?[:\s]\s*" +
 RECEIVER_BEFORE_AMOUNT_RE = re.compile(
     r"(?:^|[\s:])" + _CODE + r"(?:[Cc][Oo][Pp][Yy])?[ \t]*\n[ \t]*(?i:mức\s+cọc\s+quy\s+định)", re.MULTILINE
 )
+WALLET_CARD_RE = re.compile(r"thẻ\s+ví\s+thành\s+viên", re.IGNORECASE)
 RECEIVER_LINE_RE = re.compile(r"^[ \t]*(\S[^\n]*?)[ \t]*Copy[ \t]*\n\s*(?i:mức\s+cọc\s+quy\s+định)", re.MULTILINE)
 # "Mức cọc quy định 200.000 đ" / "Mức cọc quy định\n200.000 đCopy" — chỉ khoảng trắng/':' giữa nhãn và số
 AMOUNT_LABEL_RE = re.compile(
@@ -162,6 +165,20 @@ def _keep_wallet_fact(memory: dict[str, Any], key: str, value: str, step: int, e
 
 
 def _extract_wallet(memory: dict[str, Any], text: str, step: int) -> None:
+    """Thẻ ví thật (tiêu đề cố định) là nguồn chính thức: chỉ đọc trong thẻ và thay số từng thấy ở thông báo/giấy tờ khác."""
+    card = WALLET_CARD_RE.search(text)
+    if card is not None:
+        body = text[card.end():]
+        m_line, m_amt = RECEIVER_LINE_RE.search(body), AMOUNT_LABEL_RE.search(body)
+        raw = m_amt.group(1).strip() if m_amt else ""
+        receiver = m_line.group(1).strip() if m_line else ""
+        for key, value, exact in (("deposit_amount", re.sub(r"\D", "", raw), raw), ("wallet_receiver", receiver, receiver)):
+            if value:
+                cur = _get_verified(memory, key)
+                if cur is not None and str(cur.get("value") or "").strip() != value:
+                    _put_verified(memory, key, value, durability="durable", channel="dom_text", step=step, exact_text=exact)
+                    memory[key] = value
+        text = body
     m_amt = AMOUNT_LABEL_RE.search(text)
     if not m_amt:
         return  # không có nhãn mức cọc cố định của thẻ ví -> không phải trang Khay ví
@@ -169,8 +186,9 @@ def _extract_wallet(memory: dict[str, Any], text: str, step: int) -> None:
     amount_digits = re.sub(r"\D", "", amount_raw)
     if amount_digits:
         _keep_wallet_fact(memory, "deposit_amount", amount_digits, step, amount_raw)
+    m_line = RECEIVER_LINE_RE.search(text) if card is not None else None
     m_recv = RECEIVER_BEFORE_AMOUNT_RE.search(text)
-    receiver = m_recv.group(1).strip() if m_recv else ""
+    receiver = m_line.group(1).strip() if m_line else m_recv.group(1).strip() if m_recv else ""
     if not receiver:
         # Mã tài khoản có định dạng khác "CHỮ-SỐ": lấy nguyên dòng giá trị đứng trước nhãn mức cọc (có nút "Copy" dính cuối)
         m_line = RECEIVER_LINE_RE.search(text)
@@ -222,6 +240,9 @@ def _stamp_in_snapshot(text: str, refs: list[Any]) -> str:
                 return ""
     if LEDGER_STATUS_RE.search(text):
         return ""
+    own = BOOK_STAMP_RE.search(text)
+    if own:
+        return own.group(1).upper()
     found = {s.upper() for s in STAMP_RE.findall(text)}
     if len(found) != 1:
         return ""
