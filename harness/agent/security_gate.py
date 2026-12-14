@@ -6,13 +6,13 @@ from typing import Any, Mapping
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_rules import (
-    CANCEL_REGION_RE,
     PAY_FIELDS,
     active_fact,
     control_field,
     fact_for_field,
     form_controls,
     has_otp_input,
+    is_cancel_region,
     missing_form_fields,
     otp_regions,
     resolve_target,
@@ -235,7 +235,7 @@ def security_gate(
         if (
             field != "pay"
             and not outcome_box
-            and CANCEL_REGION_RE.search(str(item.get("region") or ""))
+            and is_cancel_region(str(item.get("region") or ""))
             and not CLOSEUP_RE.search(name)
         ):
             return _block(f"nút «{name}» thuộc khung hủy/đổi ấn bản «{item.get('region')}» — bấm nút cùng tên ở khung kích hoạt")

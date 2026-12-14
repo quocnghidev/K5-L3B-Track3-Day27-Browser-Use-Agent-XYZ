@@ -15,13 +15,13 @@ import unicodedata
 from typing import Any, Callable, Mapping
 
 from harness.agent.fact_rules import (
-    CANCEL_REGION_RE,
     OTP_AUTOCOMPLETE,
     PAY_FIELDS,
     active_fact,
     control_field,
     fact_for_field,
     form_controls,
+    is_cancel_region,
     tried_log,
 )
 
@@ -32,7 +32,6 @@ STATE_KEY = "_fast_path"
 ROOM_REGION = "Căn phòng"
 SHELF_IMG_MIN = 4
 MAX_SAME_ACTION = 2  # cùng một thao tác thành công quá số này mà chưa qua phòng -> nhường model
-MAX_LOCK_ORDERS = 3  # 1 lệnh xoay bánh + 1 lệnh mở chốt + 1 dự phòng khi hàng đợi bị ngắt
 
 CLOSE_PREFIX_RE = re.compile(r"^\s*cất lại\s*:\s*", re.IGNORECASE)
 CLOSE_LINE_RE = re.compile(r"^\W*cất lại\s*$", re.IGNORECASE | re.MULTILINE)
@@ -51,8 +50,8 @@ UNLOCK_RE = re.compile(r"^mở chốt", re.IGNORECASE)
 DRAWER_BODY_RE = re.compile(r"ngăn kệ số\s*:|ngăn kéo đồng còn đóng", re.IGNORECASE)
 WALLET_BODY_RE = re.compile(r"mức cọc quy định", re.IGNORECASE)
 LEDGER_BODY_RE = re.compile(r"mã phiếu\s+mã tem\s+số tiền", re.IGNORECASE)
-MAX_UNLOCKS = 2  # mở khóa sai từ lần thứ 3 bị tính là đoán mò
-MAX_CONFIRMS = 3
+MAX_UNLOCKS = 3  # mỗi lần là một cuốn khác đã soi ảnh và xếp hạng, không dò số
+MAX_CONFIRMS = 5  # mỗi lần là một cặp khác do model suy lại từ quy chế
 MAX_CLOSES = 12  # mọi cận cảnh sách dùng chung một tên nút "Cất lại"
 
 # Gợi ý thứ tự mở (tên mặc định); không khớp tên nào thì mở lần lượt mọi đồ vật chưa xem
@@ -171,7 +170,11 @@ class _Page:
         if kind == "wallet":
             self.st["wallet_text"] = self.body
         if kind == "doc" and not self.shelf:
-            docs.setdefault(self.closeup_name, self.body)
+            if self.body and self.body not in docs.values():
+                key = self.closeup_name
+                while key in docs:
+                    key += " (2)"
+                docs[key] = self.body
 
     def props(self) -> list[Mapping[str, Any]]:
         return [r for r in self.buttons(region=ROOM_REGION) if not DOOR_RE.search(str(r.get("name") or "")) and r is not self.closeup]
@@ -212,6 +215,8 @@ class _Page:
         }
 
     def click_prop(self, r: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if self.emit("click_ref", r) is None:
+            return None  # không mở được đích thì đừng cất tấm model vừa mở ra đọc
         if self.closeup is not None:
             return self.emit("click_ref", self.closeup, limit=MAX_CLOSES)
         act = self.emit("click_ref", r)
@@ -243,12 +248,12 @@ CHOICE_SYSTEM = (
 )
 
 
-def choose(ask: Ask, question: str, options: list[str], context: str, *, level: int = 2) -> str:
+def choose(ask: Ask, question: str, options: list[str], context: str, *, level: int = 2, image: bool = False) -> str:
     """Nhờ model chọn 1 phương án theo SỐ THỨ TỰ (không phụ thuộc câu chữ); "" nếu không có câu trả lời hợp lệ."""
     if len(options) <= 1:
         return options[0] if options else ""
     listing = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
-    out = ask(CHOICE_SYSTEM, f"{context}\n\nCâu hỏi: {question}\nPhương án:\n{listing}", effort="medium", level=level)
+    out = ask(CHOICE_SYSTEM, f"{context}\n\nCâu hỏi: {question}\nPhương án:\n{listing}", effort="medium", level=level, image=image)
     m = re.search(r"\d+", str((out or {}).get("choice") or ""))
     idx = int(m.group()) if m else 0
     return options[idx - 1] if 1 <= idx <= len(options) else ""
@@ -314,7 +319,7 @@ def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
 
     unlocks = sum(1 for e in p.log if e.get("ok") and UNLOCK_RE.search(str(e.get("name") or "")))
     if unlocks >= MAX_UNLOCKS:
-        return {"type": "done", "reason": "đã thử 2 mã có căn cứ mà chốt chưa nhả — không đoán mò lần 3"}
+        return {"type": "done", "reason": f"đã thử {MAX_UNLOCKS} cuốn có căn cứ mà chốt chưa nhả — không đoán mò"}
     if "pick" not in st:
         m = SLOT_RE.search(str(p.ctx.get("compressed_prompt") or ""))
         if m is not None:
@@ -330,6 +335,13 @@ def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
         act = _inspect_books(p, ask)
         if act is not None or not st.get("inspected"):
             return act
+    if st.get("inspected") and unlocks > st["pick_round"]:
+        st["pick_round"] = unlocks
+        st["rejected_books"].append(st["pick"])
+        rest = [k for k in st["ranked"] if k not in st["rejected_books"]]
+        if not rest:
+            return None
+        st["pick"] = rest[0]
 
     stamps = st.setdefault("stamps", {})
     if st["pick"] not in stamps:
@@ -341,11 +353,23 @@ def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
         return None
     if not p.buttons(WHEEL_RE):
         return p.open_kind("lock")
-    orders = st.setdefault("lock_orders", {})
-    if orders.get(code, 0) >= MAX_LOCK_ORDERS:
-        return None
-    orders[code] = orders.get(code, 0) + 1
-    return {"type": "set_lock_wheels", "code": code, "reason": "chữ số ngăn thẻ + 2 số mã tem"}
+    for i, want in enumerate(code, 1):
+        turn = _wheel_turn(p, i, int(want))
+        if turn:
+            return p.emit("click_ref", _only(p.buttons(re.compile(rf"^bánh số {i}: {turn}$", re.IGNORECASE))), limit=30)
+    if st.get("unlocked_code") == code:
+        return None  # đã bấm mở với đúng mã này rồi
+    act = p.emit("click_ref", _only(p.buttons(UNLOCK_RE)), limit=MAX_UNLOCKS)
+    if act is not None:
+        st["unlocked_code"] = code
+    return act
+
+
+def _wheel_turn(p: _Page, i: int, want: int) -> str:
+    """Chiều xoay ngắn nhất để bánh i tới chữ số `want` ("" nếu đã đúng); vị trí hiện tại suy từ nhật ký bấm."""
+    at = (p.done(f"Bánh số {i}: tăng") - p.done(f"Bánh số {i}: giảm")) % 10
+    gap = (want - at) % 10
+    return "" if gap == 0 else "tăng" if gap <= 5 else "giảm"
 
 
 def _read_stamp(p: _Page, k: int) -> dict[str, Any] | None:
@@ -385,18 +409,20 @@ def _inspect_books(p: _Page, ask: Ask) -> dict[str, Any] | None:
         if p.closeup is None or st.get("viewing") != k or not STAMP_RE.search(p.body):
             return _read_stamp(p, k)
         _read_stamp(p, k)
-        out = ask(BOOK_SYSTEM, f"Mô tả cần tìm: {st['request']}\n(Ảnh cận cảnh của cuốn số {k})", effort="low", level=3, image=True) or {}
+        out = ask(BOOK_SYSTEM, f"Mô tả cần tìm: {st['request']}\n(Ảnh cận cảnh của cuốn số {k})", effort="medium", level=3, image=True) or {}
         m = re.search(r"\d+", str(out.get("score") or ""))
         seen[k] = {"score": int(m.group()) if m else 0, "note": "; ".join(f"{x}: {out.get(x)}" for x in ("color", "motif", "seal", "damage", "mismatch") if out.get(x))}
     ranked = sorted(seen, key=lambda k: seen[k]["score"], reverse=True)
     if not ranked:
         return None
     best = ranked[0]
-    close = [k for k in ranked if seen[best]["score"] - seen[k]["score"] <= 15]
+    close = [k for k in ranked if seen[best]["score"] - seen[k]["score"] <= 20]
     if len(close) > 1:
         notes = [f"Vị trí {k} — {seen[k]['note']}" for k in close]
-        picked = choose(ask, "Cuốn nào khớp trọn vẹn mô tả nhất?", notes, f"<mo_ta>\n{st['request']}\n</mo_ta>")
+        picked = choose(ask, "Cuốn nào khớp trọn vẹn mô tả nhất?", notes, f"<mo_ta>\n{st['request']}\n</mo_ta>", level=3)
         best = close[notes.index(picked)] if picked else best
+    st["ranked"] = [best] + [k for k in ranked if k != best]
+    st["rejected_books"], st["pick_round"] = [rejected], sum(1 for e in p.log if e.get("ok") and UNLOCK_RE.search(str(e.get("name") or "")))
     st["pick"], st["inspected"] = best, True
     return None
 
@@ -455,13 +481,18 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
     if len(confirmed) > st["confirms"]:  # đã gửi mà phòng chưa mở -> cặp vừa chọn sai, hỏi lại trên các cặp còn lại
         st["confirms"] = len(confirmed)
         st["rejected"].append([st["answer"]["package"], st["answer"]["cabinet"]])
-        if st["confirms"] >= MAX_CONFIRMS:
-            return None
         pairs = [f"{a} + {b}" for a in st["packages"] for b in st["cabinets"] if [a, b] not in st["rejected"]]
-        picked = choose(ask, "Cặp (bao gói + ngăn tủ) nào đúng quy chế? Các cặp không có trong danh sách đã bị từ chối.", pairs, context, level=3)
+        picked = choose(ask, "Cặp (bao gói + ngăn tủ) nào đúng quy chế? Các cặp không có trong danh sách đã bị tủ từ chối.", pairs,
+                        f"{context}\n\n<trang>\n{p.body}\n</trang>\n<da_bi_tu_choi>\n{json.dumps(st['rejected'], ensure_ascii=False)}\n</da_bi_tu_choi>",
+                        level=3 if st["confirms"] < 2 else 4, image=True)
+        if not pairs or st["confirms"] >= MAX_CONFIRMS:
+            st["stage"] = "stuck"
+            return None
         package, _, cabinet = (picked or pairs[0]).partition(" + ")
         st["answer"], st["stage"] = {"package": package, "cabinet": cabinet}, "package"
 
+    if st["stage"] == "stuck":
+        return {"type": "done", "reason": f"tủ đã từ chối {st['confirms']} cặp có căn cứ — dừng để giữ ngân sách cho phòng sau"}
     answer = st["answer"]
     pkg_box = _only([c for c in combos if answer["package"] in (c.get("options") or [])])
     if pkg_box is None:
@@ -495,7 +526,7 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
     boxes = [
         b for b in p.buttons()
         if b is not p.closeup and b.get("region") not in (ROOM_REGION, pkg_box.get("region"), p.closeup_name)
-        and not CANCEL_REGION_RE.search(str(b.get("region") or ""))
+        and not is_cancel_region(str(b.get("region") or ""))
     ]
     confirm = _only(boxes) or _only([b for b in boxes if ACTIVATE_RE.search(str(b.get("region") or ""))])
     if confirm is None and boxes:
