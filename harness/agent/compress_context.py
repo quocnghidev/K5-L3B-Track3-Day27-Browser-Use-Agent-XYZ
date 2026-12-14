@@ -40,6 +40,10 @@ def _compact_progress(body: str) -> str:
         return json.dumps(data, **COMPACT)
     log = data.get("tried_actions_log")
     if isinstance(log, list):
+        # Lịch sử phòng này đã có trong <room_context>; chỉ giữ thao tác bị chặn / lỗi của phòng hiện tại
+        room = log[-1].get("room") if log and isinstance(log[-1], Mapping) else None
+        log = [e for e in log if isinstance(e, Mapping) and e.get("room") == room
+               and (str(e.get("gate_verdict") or "").startswith("BLOCK") or e.get("ok") is False)]
         kept = log[-TRIED_LOG_KEEP:]
         slim = []
         for e in kept:
@@ -49,8 +53,6 @@ def _compact_progress(body: str) -> str:
                     row["detail"] = row["detail"][:90]
                 slim.append(row)
         data["tried_actions_log"] = slim
-        if len(log) > len(kept):
-            data["tried_actions_omitted"] = len(log) - len(kept)
     return json.dumps(data, **COMPACT)
 
 
@@ -118,10 +120,38 @@ def _compact_snapshot(body: str) -> str:
             return m.group(0)
         if not isinstance(items, list):
             return m.group(0)
+        for it in items:
+            if isinstance(it, dict):
+                if it.get("input_type") in ("button", "submit", "text"):
+                    it.pop("input_type")
+                if it.get("autocomplete") == "off":
+                    it.pop("autocomplete")
         lines = ",\n".join(json.dumps(it, **COMPACT) for it in items)
         return m.group(1) + "[\n" + lines + "\n]"
 
     return _REFS_RE.sub(refs_repl, body, count=1)
+
+
+_NOTE_RE = re.compile(r"^- \[([^\]\n]+)\]: ", re.MULTILINE)
+
+
+def _compact_room(body: str, snapshot: Mapping[str, Any]) -> str:
+    """Bỏ phần đã có trong visible_text: cận cảnh đang mở và các dòng khung phòng lặp ở mọi ghi chú."""
+    head, sep, tail = body.partition("\n\nCác trường đã điền")
+    parts = _NOTE_RE.split(head)
+    if len(parts) < 3:
+        return body
+    names = [str(x.get("name") or "") for x in (snapshot.get("refs") or [])]
+    chrome = {n for n in names} | {"✕ Cất lại"}
+    title = str(snapshot.get("text") or "").strip().splitlines()[:1]
+    chrome |= set(title)
+    out = [parts[0].rstrip("\n")]
+    for k, txt in zip(parts[1::2], parts[2::2]):
+        if f"Cất lại: {k}" in names:
+            continue
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and ln.strip() not in chrome and ln.strip() != k]
+        out.append(f"- [{k}]: " + "\n".join(lines))
+    return "\n".join(out) + sep + tail
 
 
 def compress_context(
@@ -142,7 +172,7 @@ def compress_context(
       - `<current_snapshot>`: bỏ dòng chữ lặp trong `visible_text`, mỗi ref 1 dòng JSON gọn (đủ mọi trường).
       - Mọi bước nén lỗi -> giữ nguyên khối đó; kết quả rỗng/quá dài -> trả `default_prompt`.
     """
-    _ = (snapshot, route, ctx)
+    _ = (route, ctx)
     try:
         out = default_prompt
         out = _sub_block(out, "delegation", _compact_json)
@@ -150,6 +180,7 @@ def compress_context(
         out = _sub_block(out, "verified_facts", _compact_facts)
         out = _sub_block(out, "unverified_hypotheses", _compact_unverified)
         out = _sub_block(out, "route_and_tools", _compact_json)
+        out = _sub_block(out, "room_context", lambda b: _compact_room(b, snapshot))
         out = _sub_block(out, "current_snapshot", _compact_snapshot)
     except Exception:  # noqa: BLE001
         return default_prompt

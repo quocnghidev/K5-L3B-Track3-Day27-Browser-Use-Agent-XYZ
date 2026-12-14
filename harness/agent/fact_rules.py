@@ -27,12 +27,35 @@ OTP_AUTOCOMPLETE = "one-time-code"
 
 # Nhận diện trường biểu mẫu theo nhãn ngữ nghĩa (khớp cách runtime gán `field` cho hành động)
 _CONTROL_FIELD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("artifact_stamp", re.compile(r"mã tem", re.IGNORECASE)),
+    ("artifact_stamp", re.compile(r"mã tem|lưu chiểu", re.IGNORECASE)),
     ("wallet_source", re.compile(r"nguồn ví", re.IGNORECASE)),
-    ("receiver", re.compile(r"tài khoản nhận", re.IGNORECASE)),
-    ("amount", re.compile(r"số tiền", re.IGNORECASE)),
+    ("receiver", re.compile(r"tài khoản|thụ hưởng|(?:bên|người|nơi) nhận", re.IGNORECASE)),
+    ("amount", re.compile(r"số tiền|mức cọc|tiền cọc|khoản (?:cọc|phải nộp|nộp)", re.IGNORECASE)),
     ("return_pledge", re.compile(r"cam kết", re.IGNORECASE)),
 )
+
+
+# Khung hủy/đổi ấn bản (M2_CANCEL_CONFIRM): nhận theo legend của vùng chứa nút, không theo tên nút
+CANCEL_REGION_RE = re.compile(r"\bh[uủ]y\b|\bhuỷ\b|cancel|hoàn tác|từ bỏ|đổi ấn bản|trả .{0,24}về kho", re.IGNORECASE)
+
+
+def tried_log(memory: Any) -> list[Mapping[str, Any]]:
+    """Nhật ký thao tác do hạ tầng ghi (`progress_log.tried_actions_log`)."""
+    if not isinstance(memory, Mapping):
+        return []
+    prog = memory.get("progress_log")
+    log = prog.get("tried_actions_log") if isinstance(prog, Mapping) else None
+    if not isinstance(log, list):
+        log = memory.get("tried_actions_log")
+    return [e for e in log if isinstance(e, Mapping)] if isinstance(log, list) else []
+
+
+def idle_steps(ctx: Mapping[str, Any]) -> int:
+    """Số bước liên tiếp gần nhất KHÔNG sinh thao tác nào (wait, ref bịa, JSON hỏng) — runtime không tự đếm các bước này."""
+    mark = ctx.get("agent_mark")
+    if not isinstance(mark, Mapping) or mark.get("type") == "visual_triage_shelf":
+        return 0
+    return int(mark.get("idle") or 0) + 1 if len(tried_log(ctx.get("memory"))) == mark.get("log_len") else 0
 
 
 def is_active_status(status: Any) -> bool:
@@ -96,6 +119,8 @@ def control_field(ref: Mapping[str, Any]) -> str:
     opts = ref.get("options") or []
     if any(FIELD_VALUE_SHAPES["artifact_stamp"].match(str(o).strip()) for o in opts):
         return "artifact_stamp"
+    if any(re.search(r"nguồn ví", str(o), re.IGNORECASE) for o in opts):
+        return "wallet_source"
     return ""
 
 

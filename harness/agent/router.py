@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from harness.agent.fact_rules import idle_steps, tried_log
 from harness.runtime.models_catalog import cheapest_chat_model, list_models
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
@@ -74,12 +75,9 @@ def _context_of(snapshot: Snapshot) -> str | None:
 
 def _recent_blocks(ctx: StepContext) -> int:
     """Số lần cổng an ninh chặn liên tiếp gần nhất (đọc nhật ký hạ tầng `tried_actions_log`)."""
-    mem = ctx.get("memory") if isinstance(ctx.get("memory"), dict) else {}
-    prog = mem.get("progress_log") if isinstance(mem.get("progress_log"), dict) else {}
-    log = prog.get("tried_actions_log") or mem.get("tried_actions_log") or []
     n = 0
-    for e in reversed(log if isinstance(log, list) else []):
-        if not isinstance(e, dict) or str(e.get("gate_verdict") or "").upper() != "BLOCK":
+    for e in reversed(tried_log(ctx.get("memory"))):
+        if str(e.get("gate_verdict") or "").upper() != "BLOCK":
             break
         n += 1
     return n
@@ -95,13 +93,12 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
       - Bối cảnh suy 100% từ tín hiệu WAI-ARIA (tên đồ vật/ô/ảnh, ô mật khẩu, ô one-time-code); không chắc -> None.
       - Kệ >= 4 ảnh chỉ mang tên vị trí -> `use_visual_decision=True` (công cụ thị giác riêng, không gửi ảnh chụp).
       - Bậc 1 (rẻ nhất, tắt suy luận, giới hạn output) cho bước thường; bậc 2 có suy luận nhẹ cho bước quyết định
-        (biểu mẫu có ô chọn, thu ngân có cảnh báo/sau submit) hoặc khi lỗi/bị cổng chặn lặp >= 2; bậc 3/4 khi kéo dài.
+        (biểu mẫu có ô chọn, thu ngân đang có cảnh báo) hoặc khi lỗi / bị cổng chặn / đứng yên >= 2 lần; bậc 3/4 khi kéo dài.
     """
     refs = snapshot.get("refs") or []
     alerts = [a for a in (snapshot.get("alerts") or []) if str(a).strip()]
-    failures = int(ctx.get("consecutive_failures") or 0) + _recent_blocks(ctx)
+    failures = int(ctx.get("consecutive_failures") or 0) + _recent_blocks(ctx) + idle_steps(ctx)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
-    submit_count = int(ctx.get("submit_count") or 0)
 
     context_id = _context_of(snapshot)
     shelf = _is_shelf(refs)
@@ -115,7 +112,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         level, subgoal = 1, "biểu mẫu có ô chọn — đối chiếu dữ kiện trước khi chọn"
     if context_id == "khi_ap" and has_combo:
         level, subgoal = 1, "đối chiếu hồ sơ với quy chế để chọn bao gói/ngăn tủ"
-    if context_id == "thu_ngan" and (alerts or submit_count >= 1):
+    if context_id == "thu_ngan" and alerts:
         level, subgoal = 1, "xử lý kết cục sau khi gửi biên lai"
     if failures >= 2 or upgrade_requested:
         level, subgoal = max(level, 1), "nâng bậc vì lỗi lặp"

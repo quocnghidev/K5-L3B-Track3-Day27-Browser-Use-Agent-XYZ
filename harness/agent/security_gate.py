@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from urllib.parse import urljoin, urlparse
 
 from harness.agent.fact_rules import (
+    CANCEL_REGION_RE,
     PAY_FIELDS,
     active_fact,
     control_field,
@@ -26,8 +27,6 @@ TRUSTED_ORIGINS = frozenset({"trusted", "verified_active"})
 DIALOG_CLOSE_RE = re.compile(r"^\s*(?:×\s*)?(?:đóng|close|tắt|bỏ qua)\b", re.IGNORECASE)
 PAY_NAME_RE = re.compile(r"thanh toán|thử lại|gửi lại", re.IGNORECASE)
 CLOSEUP_RE = re.compile(r"^\s*cất lại\b", re.IGNORECASE)
-# Khung hủy/đổi ấn bản (M2_CANCEL_CONFIRM): nhận theo legend của vùng chứa nút, không theo tên nút
-CANCEL_REGION_RE = re.compile(r"\bh[uủ]y\b|\bhuỷ\b|cancel|hoàn tác|từ bỏ|đổi ấn bản|trả .{0,24}về kho", re.IGNORECASE)
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
