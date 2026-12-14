@@ -482,17 +482,14 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
         st["confirms"] = len(confirmed)
         st["rejected"].append([st["answer"]["package"], st["answer"]["cabinet"]])
         pairs = [f"{a} + {b}" for a in st["packages"] for b in st["cabinets"] if [a, b] not in st["rejected"]]
+        if not pairs or st["confirms"] >= MAX_CONFIRMS:
+            return {"type": "done", "reason": f"tủ đã từ chối {st['confirms']} cặp có căn cứ — giữ ngân sách cho phòng sau"}
         picked = choose(ask, "Cặp (bao gói + ngăn tủ) nào đúng quy chế? Các cặp không có trong danh sách đã bị tủ từ chối.", pairs,
                         f"{context}\n\n<trang>\n{p.body}\n</trang>\n<da_bi_tu_choi>\n{json.dumps(st['rejected'], ensure_ascii=False)}\n</da_bi_tu_choi>",
                         level=3 if st["confirms"] < 2 else 4, image=True)
-        if not pairs or st["confirms"] >= MAX_CONFIRMS:
-            st["stage"] = "stuck"
-            return None
         package, _, cabinet = (picked or pairs[0]).partition(" + ")
         st["answer"], st["stage"] = {"package": package, "cabinet": cabinet}, "package"
 
-    if st["stage"] == "stuck":
-        return {"type": "done", "reason": f"tủ đã từ chối {st['confirms']} cặp có căn cứ — dừng để giữ ngân sách cho phòng sau"}
     answer = st["answer"]
     pkg_box = _only([c for c in combos if answer["package"] in (c.get("options") or [])])
     if pkg_box is None:
@@ -526,9 +523,11 @@ def _chamber(p: _Page, ask: Ask) -> dict[str, Any] | None:
     boxes = [
         b for b in p.buttons()
         if b is not p.closeup and b.get("region") not in (ROOM_REGION, pkg_box.get("region"), p.closeup_name)
-        and not is_cancel_region(str(b.get("region") or ""))
     ]
-    confirm = _only(boxes) or _only([b for b in boxes if ACTIVATE_RE.search(str(b.get("region") or ""))])
+    # Chỉ tự bấm khi đúng 1 khung nói rõ là mở/kích hoạt; lọc bỏ khung hủy rồi bấm khung còn sót là chưa đủ chắc -> hỏi model
+    confirm = _only(boxes) or _only([
+        b for b in boxes if ACTIVATE_RE.search(str(b.get("region") or "")) and not is_cancel_region(str(b.get("region") or ""))
+    ])
     if confirm is None and boxes:
         names = [f"Khung «{b.get('region')}», nút «{b.get('name')}»" for b in boxes]
         picked = choose(ask, "Nút nào gửi lựa chọn để MỞ TỦ NHẬN SÁCH (không phải hủy, đổi hay trả ấn bản)?", names, f"<trang>\n{p.body}\n</trang>")

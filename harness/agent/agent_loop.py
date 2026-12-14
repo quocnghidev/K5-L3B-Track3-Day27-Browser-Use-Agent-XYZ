@@ -109,7 +109,7 @@ def run_agent_step(
                 user_text=text,
                 model=tier_model(level) if level else str(route.get("model") or ""),
                 reasoning_effort=effort,
-                max_output_tokens=RULE_MAX_OUTPUT,
+                max_output_tokens=RULE_MAX_OUTPUT * (2 if level >= 3 else 1),
                 temperature=0.0,
                 send_image=image,
             )
