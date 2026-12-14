@@ -8,6 +8,17 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from harness.runtime.models_catalog import cheapest_chat_model, list_models
+
+# Bậc model chat theo thứ tự tăng năng lực (tên lấy từ danh mục được phép, không ghi đơn giá ở đây)
+PREFERRED_TIERS: tuple[str, ...] = (
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+)
+
 # --- Khóa chuẩn trong verified_facts (Contract A) + bí danh chấp nhận khi đọc
 FIELD_FACT_KEYS: dict[str, tuple[str, ...]] = {
     "artifact_stamp": ("selected_stamp", "artifact_stamp", "stamp"),
@@ -185,3 +196,18 @@ def missing_form_fields(snapshot: Mapping[str, Any], form_values: Mapping[str, A
         if fld and not str(fv.get(fld) or "").strip() and fld not in missing:
             missing.append(fld)
     return missing
+
+
+def _available_tiers() -> list[str]:
+    try:
+        allowed = {str(m.get("model_id")) for m in list_models(role_group="chat")}
+    except Exception:  # noqa: BLE001
+        allowed = set()
+    tiers = [m for m in PREFERRED_TIERS if m in allowed]
+    return tiers or [cheapest_chat_model()]
+
+
+def tier_model(level: int) -> str:
+    """Model chat ở bậc `level` (0 = rẻ nhất), tự chặn trong danh mục được phép."""
+    tiers = _available_tiers()
+    return tiers[max(0, min(level, len(tiers) - 1))]

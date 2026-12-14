@@ -19,6 +19,7 @@ RECEIVER_LABEL_RE = re.compile(r"(?i:tài\s+khoản\s+nhận)[^\n:]*?[:\s]\s*" +
 RECEIVER_BEFORE_AMOUNT_RE = re.compile(
     r"(?:^|[\s:])" + _CODE + r"(?:[Cc][Oo][Pp][Yy])?[ \t]*\n[ \t]*(?i:mức\s+cọc\s+quy\s+định)", re.MULTILINE
 )
+RECEIVER_LINE_RE = re.compile(r"^[ \t]*(\S[^\n]*?)[ \t]*Copy[ \t]*\n\s*(?i:mức\s+cọc\s+quy\s+định)", re.MULTILINE)
 # "Mức cọc quy định 200.000 đ" / "Mức cọc quy định\n200.000 đCopy" — chỉ khoảng trắng/':' giữa nhãn và số
 AMOUNT_LABEL_RE = re.compile(
     r"mức\s+cọc(?:\s+quy\s+định)?\s*:?\s*([0-9](?:[0-9.,]|[ \u00a0\u202f](?=\d{3}))*)\s*(?:đ|vnd|₫)?(?=copy|\s|$)",
@@ -168,9 +169,16 @@ def _extract_wallet(memory: dict[str, Any], text: str, step: int) -> None:
     amount_digits = re.sub(r"\D", "", amount_raw)
     if amount_digits:
         _keep_wallet_fact(memory, "deposit_amount", amount_digits, step, amount_raw)
-    m_recv = RECEIVER_BEFORE_AMOUNT_RE.search(text) or RECEIVER_LABEL_RE.search(text)
-    if m_recv:
-        receiver = m_recv.group(1).strip()
+    m_recv = RECEIVER_BEFORE_AMOUNT_RE.search(text)
+    receiver = m_recv.group(1).strip() if m_recv else ""
+    if not receiver:
+        # Mã tài khoản có định dạng khác "CHỮ-SỐ": lấy nguyên dòng giá trị đứng trước nhãn mức cọc (có nút "Copy" dính cuối)
+        m_line = RECEIVER_LINE_RE.search(text)
+        receiver = m_line.group(1).strip() if m_line else ""
+    if not receiver:
+        m_label = RECEIVER_LABEL_RE.search(text)
+        receiver = m_label.group(1).strip() if m_label else ""
+    if receiver:
         _keep_wallet_fact(memory, "wallet_receiver", receiver, step, receiver)
 
 

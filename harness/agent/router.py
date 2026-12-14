@@ -4,18 +4,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from harness.agent.fact_rules import idle_steps, tried_log
-from harness.runtime.models_catalog import cheapest_chat_model, list_models
+from harness.agent.fact_rules import idle_steps, tier_model, tried_log
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
-
-# Bậc model chat theo thứ tự tăng năng lực (tên lấy từ danh mục được phép, không ghi đơn giá ở đây)
-PREFERRED_TIERS: tuple[str, ...] = (
-    "gemini-2.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-4-hydrogen",
-)
 
 # Tín hiệu WAI-ARIA nhận diện bối cảnh (đồ vật nền "Căn phòng", ô biểu mẫu, ảnh kệ) — KHÔNG đếm số màn
 _CONTEXT_SIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -25,20 +15,6 @@ _CONTEXT_SIGNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tien_sanh", re.compile(r"trạm kiểm thẻ|đăng nhập|xác thực vào", re.IGNORECASE)),
 )
 SHELF_IMG_MIN = 4
-
-
-def _available_tiers() -> list[str]:
-    try:
-        allowed = {str(m.get("model_id")) for m in list_models(role_group="chat")}
-    except Exception:  # noqa: BLE001
-        allowed = set()
-    tiers = [m for m in PREFERRED_TIERS if m in allowed]
-    return tiers or [cheapest_chat_model()]
-
-
-def _tier(level: int) -> str:
-    tiers = _available_tiers()
-    return tiers[max(0, min(level, len(tiers) - 1))]
 
 
 def _is_shelf(refs: list[Any]) -> bool:
@@ -121,13 +97,18 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     if failures >= 6:
         level, subgoal = 3, "nâng bậc tối đa vì lỗi lặp kéo dài"
 
+    # Bước dễ đã đi đường $0; mỗi lần phải hỏi model trong cùng phòng là một bước khó -> bắt đầu từ bậc 2, kéo dài thì nâng tiếp
+    asked = int((ctx.get("agent_mark") or {}).get("chats") or 0) if isinstance(ctx.get("agent_mark"), dict) else 0
+    if asked:
+        level = max(level, 1 if asked < 5 else 2 if asked < 10 else 3)
+
     if level == 0:
         effort, max_out = "none", 600
     else:
         effort, max_out = "low", 2048
 
     return {
-        "model": _tier(level),
+        "model": tier_model(level),
         "reasoning_effort": effort,
         "max_output_tokens": max_out,
         "temperature": 0.0,
