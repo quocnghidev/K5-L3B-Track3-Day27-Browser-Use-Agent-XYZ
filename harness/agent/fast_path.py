@@ -37,7 +37,7 @@ CLOSE_LINE_RE = re.compile(r"^\W*cất lại\s*$", re.IGNORECASE | re.MULTILINE)
 DIALOG_CLOSE_RE = re.compile(r"^\s*(?:×\s*)?(?:đóng|close|tắt)\b", re.IGNORECASE)
 STAMP_RE = re.compile(r"\bLC-(\d+)\b", re.IGNORECASE)
 SLOT_RE = re.compile(r"\bSLOT_(\d+)\b")
-DOOR_RE = re.compile(r"^\s*(?:mở\s+)?(?:cửa|cổng)\b(?!.*\btủ\b)", re.IGNORECASE)  # lối ra, không phải đồ vật để xem
+DOOR_RE = re.compile(r"^\s*(?:mở\s+(?:cửa|cổng)\b|(?:cửa|cổng)\b(?!.*\btủ\b).*(?:kh(?:óa|oá)|\bsang\b|\bchính\b|\bra\b|\bvào\b))", re.IGNORECASE)  # lối ra, không phải đồ vật để xem
 PAY_RE = re.compile(r"thanh toán lại|\bnộp lại|thử lại|gửi lại|đặt lại lệnh|thử thanh toán", re.IGNORECASE)
 NOT_PAY_RE = re.compile(r"\b(?:không|đừng|khỏi|đã)\b", re.IGNORECASE)
 ACTIVATE_RE = re.compile(r"kích hoạt|mở kh(?:óa|oá)|nhận sách", re.IGNORECASE)
@@ -189,6 +189,10 @@ class _Page:
     def unseen(self) -> list[Mapping[str, Any]]:
         return [r for r in self.props() if r["name"] not in self.st["opens"]]
 
+    def doors(self) -> list[Mapping[str, Any]]:
+        """Đồ vật mang tên giống lối ra, chưa bấm: chỉ thử khi đã hết đồ vật khác (bấm cửa đang khóa không gây hại)."""
+        return [r for r in self.buttons(region=ROOM_REGION) if r not in self.props() and r is not self.closeup and r["name"] not in self.st["opens"]]
+
     def buttons(self, pattern: re.Pattern[str] | None = None, region: str | None = None) -> list[Mapping[str, Any]]:
         return [
             r for r in self.refs
@@ -238,9 +242,7 @@ class _Page:
             return self.click_prop(known[0])
         fresh = self.unseen()
         hinted = [r for r in fresh if HINTS[kind].search(str(r["name"]))] if kind in HINTS else []
-        # Hết đồ vật để xem: đồ vật cần tìm có thể mang tên "Cửa tủ...", "Cổng..." (bấm cửa đang khóa không gây hại)
-        doors = [r for r in self.buttons(region=ROOM_REGION) if r not in self.props() and r is not self.closeup and r["name"] not in self.st["opens"]]
-        target = (hinted or fresh or doors or [None])[0]
+        target = (hinted or fresh or self.doors() or [None])[0]
         return self.click_prop(target) if target is not None else None
 
 
@@ -648,7 +650,7 @@ def next_action(snapshot: Mapping[str, Any], route: Mapping[str, Any], ctx: Any,
     kind = _room_kind(p)
     if not kind:
         # Chưa đủ dấu hiệu: mở xem đồ vật kế tiếp ($0) rồi nhận phòng theo nội dung
-        fresh = p.unseen()
+        fresh = p.unseen() or (p.doors() if p.st["opens"] else [])
         return p.click_prop(fresh[0]) if fresh else None
     act: dict[str, Any] | None = None
     if kind == "login":

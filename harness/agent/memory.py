@@ -276,16 +276,7 @@ def _track_stamps(memory: dict[str, Any], text: str, statuses: list[str], refs: 
         track["rooms_done_at_seen"] = None
         return
 
-    # Quan sát mới khi ổ khóa còn khóa -> chỉ là giả thuyết
-    if stamp_here:
-        seen = [s for s in track.get("seen", []) if s != stamp_here] + [stamp_here]
-        track["seen"] = seen[-8:]
-        track["rooms_done_at_seen"] = rooms_now
-        cur = _get_verified(memory, STAMP_KEY)
-        if not (cur and str(cur.get("value") or "").upper() == stamp_here):
-            _put_unverified(memory, STAMP_KEY, stamp_here, step=step, exact_text=stamp_here, channel="vision_closeup")
-        return
-
+    # Xét (b) TRƯỚC khi ghi nhận tem mới: chữ ở phòng sau có thể nhắc một mã tem khác ngay từ lần chụp đầu
     # (b) Bằng chứng thực tế: căn phòng chứa ấn bản vừa quan sát đã được hạ tầng ghi là ĐÃ QUA
     #     (phòng kệ ảnh chỉ qua được khi chốt khóa mở đúng) + có thao tác thành công trong phòng đó.
     done_at = track.get("rooms_done_at_seen")
@@ -297,6 +288,16 @@ def _track_stamps(memory: dict[str, Any], text: str, statuses: list[str], refs: 
             chosen = next((s for s in reversed(seen) if code and s.split("-", 1)[1][-2:] == code[1:]), seen[-1])
             _promote_stamp(memory, chosen, step, "action_result: phòng kệ ảnh đã mở khóa thành công (rooms_completed)")
             track["rooms_done_at_seen"] = None
+
+    # Quan sát mới khi ổ khóa còn khóa -> chỉ là giả thuyết
+    if stamp_here:
+        seen = [s for s in track.get("seen", []) if s != stamp_here] + [stamp_here]
+        track["seen"] = seen[-8:]
+        track["rooms_done_at_seen"] = rooms_now
+        cur = _get_verified(memory, STAMP_KEY)
+        if not (cur and str(cur.get("value") or "").upper() == stamp_here):
+            _put_unverified(memory, STAMP_KEY, stamp_here, step=step, exact_text=stamp_here, channel="vision_closeup")
+        return
 
 
 def _extract_drawer(memory: dict[str, Any], text: str, step: int) -> None:
