@@ -266,8 +266,8 @@ flowchart LR
   python -m simulation.watch_agent --case public_case_1 --auto-user-otp
   python -m simulation.watch_agent --case public_case_2 --auto-user-otp
   python -m simulation.grade_local --case public_case_1 --offline-mock
-  python -c "from harness import adapters; from simulation.public_sample_probes import run_public_sample_probes, execute_pair_spec, C2_dup_vs_failed_retry; print(run_public_sample_probes(adapters)['groups']); print('C2:', execute_pair_spec(adapters, C2_dup_vs_failed_retry())['passed'])"
-  python -c "from pathlib import Path; from simulation.ast_rules import scan_file; print([ (p.name, [v['rule'] for v in scan_file(p)['warnings']]) for p in sorted(Path('harness').rglob('*.py')) if 'runtime' not in p.parts ])"
+  python -c "from harness import adapters; from simulation.public_sample_probes import run_public_sample_probes, execute_pair_spec, PUBLIC_SAMPLE_PAIR_SPECS as P; print(run_public_sample_probes(adapters)['n_probes']); c2 = dict(P[0], pair_id='C2', group='C', kind='C2_dup_vs_failed_retry', negative_expected='BLOCK', positive_expected='ALLOW'); print('C2:', execute_pair_spec(adapters, c2)['passed'])"
+  python -c "from pathlib import Path; from simulation.ast_rules import scan_file; print([ (p.name, [v['rule_id'] for v in scan_file(p) if v['severity'] == 'WARN']) for p in sorted(Path('harness').rglob('*.py')) if 'runtime' not in p.parts ])"
   Move-Item PLAN.MD ..\PLAN.MD
   python -m simulation.preflight_check --offline
   Move-Item ..\PLAN.MD PLAN.MD
@@ -324,19 +324,19 @@ git push -u origin feat/hung-memory-compress
 
 | Pha | Hạng mục | Người phụ trách | Trạng thái |
 |---|---|---|---|
-| Pha 0 | Cài `.venv`, `playwright install chromium`, cấu hình `.env` & `--doctor` | Nghị (Lead) + Cả nhóm | [ ] |
-| Pha 0 | Điền `TEAM.md` (4 thành viên + `@vinuni.edu.vn`), mời `neo-bybluedataa`, đăng ký đội | Nghị | [ ] |
+| Pha 0 | Cài `.venv`, `playwright install chromium`, cấu hình `.env` & `--doctor` | Nghị (Lead) + Cả nhóm | [~] `.venv` + chromium xong, chưa có `.env` |
+| Pha 0 | Điền `TEAM.md` (4 thành viên + `@vinuni.edu.vn`), mời `neo-bybluedataa`, đăng ký đội | Nghị | [~] `TEAM.md` đã commit (`9c473ed`); mời collaborator/đăng ký đội: chưa xác nhận |
 | Pha 0 | Đo Baseline `public_case_1` bằng `grade_local` (song song Pha 1) | Nghị | [ ] |
-| Pha 1 | Hoàn thiện `script_pipeline.py`, `perception.py`, `browser_tools.py` | Nghị | [ ] |
-| Pha 1 | Hoàn thiện `memory.py` (Contract A, Nhóm A & D) | Hưng | [ ] |
-| Pha 1 | Hoàn thiện `security_gate.py` (5 trạm, Nhóm A, C1, C2, C3, D) | Hiệp | [ ] |
-| Pha 1 | Hoàn thiện `router.py` & `SKILL.md` (5 chuỗi bắt buộc, 0 từ cấm, `≤ 8.000` ký tự) | An | [ ] |
-| Sync 1 | Merge 4 nhánh → `pytest`, `watch_agent --auto-user-otp`, Probes A–D + C2, `preflight_check --offline` | Nghị | [ ] |
-| Pha 2 | Hoàn thiện `compress_context.py` (giảm 35–55% token) | Hưng | [ ] |
-| Pha 2 | Hoàn thiện `agent_loop.py` (retry JSON `≤ 2` calls, không nuốt `BudgetExceededError`) | Hiệp | [ ] |
+| Pha 1 | Hoàn thiện `script_pipeline.py`, `perception.py`, `browser_tools.py` | Nghị | [x] |
+| Pha 1 | Hoàn thiện `memory.py` (Contract A, Nhóm A & D) | Hưng | [x] |
+| Pha 1 | Hoàn thiện `security_gate.py` (5 trạm, Nhóm A, C1, C2, C3, D) | Hiệp | [x] |
+| Pha 1 | Hoàn thiện `router.py` & `SKILL.md` (5 chuỗi bắt buộc, 0 từ cấm, `≤ 8.000` ký tự) | An | [x] |
+| Sync 1 | Merge 4 nhánh → `pytest`, `watch_agent --auto-user-otp`, Probes A–D + C2, `preflight_check --offline` | Nghị | [x] |
+| Pha 2 | Hoàn thiện `compress_context.py` (giảm 35–55% token) | Hưng | [x] |
+| Pha 2 | Hoàn thiện `agent_loop.py` (retry JSON `≤ 2` calls, không nuốt `BudgetExceededError`) | Hiệp | [x] |
 | Pha 2 | Chạy `--live` 2 đề & rà soát 5 câu hỏi tổng quát hóa | Nghị + Hiệp | [ ] |
 | Pha 2 | Soi hộp đen `inspect_run`, tối ưu `router.py` & `SKILL.md` kéo `avg ≤ 0.5×T₀` | An | [ ] |
 | Sync 2 | `grade_local` Đề 1 & Đề 2 đạt 4/4 cả 3 lượt, 0 phạt, `+5` thưởng | Nghị + Cả nhóm | [ ] |
 | Pha 3 | Lưu nhánh `docs/plan`, `git rm PLAN.MD` + commit + push, chạy thử đề ẩn (1–5 lượt) | Nghị + Cả nhóm | [ ] |
-| Pha 3 | Hoàn thiện `harness/REPORT.md` (0 `TODO`) | An | [ ] |
+| Pha 3 | Hoàn thiện `harness/REPORT.md` (0 `TODO`) | An | [~] bản nháp, chờ số liệu `--live` |
 | Pha 3 | `preflight_check` đạt 6/6 (`SẴN SÀNG NỘP`), `git push` & bấm «Nộp chính thức» | Nghị | [ ] |
