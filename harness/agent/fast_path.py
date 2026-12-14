@@ -17,7 +17,6 @@ from typing import Any, Callable, Mapping
 from harness.agent.fact_rules import (
     OTP_AUTOCOMPLETE,
     PAY_FIELDS,
-    active_fact,
     control_field,
     fact_for_field,
     form_controls,
@@ -48,6 +47,7 @@ SHELF_RE = re.compile(r"vị trí\s*\d+\s*$", re.IGNORECASE)
 WHEEL_RE = re.compile(r"^bánh số \d", re.IGNORECASE)
 UNLOCK_RE = re.compile(r"^mở chốt", re.IGNORECASE)
 DRAWER_BODY_RE = re.compile(r"ngăn kệ số\s*:|ngăn kéo đồng còn đóng", re.IGNORECASE)
+DRAWER_DIGIT_RE = re.compile(r"ngăn kệ số\s*:\s*(\d)", re.IGNORECASE)
 WALLET_BODY_RE = re.compile(r"mức cọc quy định", re.IGNORECASE)
 LEDGER_BODY_RE = re.compile(r"mã phiếu\s+mã tem\s+số tiền", re.IGNORECASE)
 MAX_UNLOCKS = 3  # mỗi lần là một cuốn khác đã soi ảnh và xếp hạng, không dò số
@@ -302,7 +302,12 @@ def _login(p: _Page) -> dict[str, Any] | None:
 # ---------------------------------------------------------------- Phòng Mục Lục
 def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] | None:
     st = p.st
-    digit = active_fact(p.memory, ("drawer_digit",))
+    # Chỉ tin chữ số đọc trên thẻ trong ngăn kéo của CHÍNH phòng này: hồ sơ/giấy tờ phòng khác có thể nhắc "ngăn kệ số N" khác
+    if p.closeup is not None and p.content_kind() == "drawer":
+        m = DRAWER_DIGIT_RE.search(p.body)
+        if m:
+            st["digit"] = m.group(1)
+    digit = st.get("digit", "")
     if "request" not in st:
         docs = [b for b in st["docs"].values() if len(b) >= 20]
         if docs:
@@ -342,7 +347,8 @@ def _shelf_room(p: _Page, route: Mapping[str, Any], ask: Ask) -> dict[str, Any] 
     if st.get("inspected") and unlocks > st["pick_round"]:
         st["pick_round"] = unlocks
         st["rejected_books"].append(st["pick"])
-        rest = [k for k in st["ranked"] if k not in st["rejected_books"]]
+        wrong = {st["stamps"].get(k) for k in st["rejected_books"]}
+        rest = [k for k in st["ranked"] if k not in st["rejected_books"] and st["stamps"].get(k) not in wrong]
         if not rest:
             return None
         st["pick"] = rest[0]
@@ -423,7 +429,8 @@ def _inspect_books(p: _Page, ask: Ask) -> dict[str, Any] | None:
         _read_stamp(p, k)
         out = ask(BOOK_SYSTEM, f"Mô tả cần tìm: {st['request']}\n(Ảnh cận cảnh của cuốn số {k})", effort="medium", level=MAX_LEVEL, image=True) or {}
         seen[k] = {"score": _book_score(out), "note": str(out.get("seen") or "không rõ") + " | " + ", ".join(f"{c}={out.get(c)}" for c in CRITERIA)}
-    ranked = sorted(seen, key=lambda k: seen[k]["score"], reverse=True)
+    stamps = st.get("stamps", {})  # cuốn trùng mã tem với cuốn vừa bị từ chối thì chắc chắn cũng sai
+    ranked = sorted((k for k in seen if not rejected or stamps.get(k) != stamps.get(rejected)), key=lambda k: seen[k]["score"], reverse=True)
     if not ranked:
         return None
     best = ranked[0]
